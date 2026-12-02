@@ -1,1 +1,14 @@
 .vs/
+obj/
+*.user
+*.suo
+~$*
+
+# Keep the inputs and launcher next to the default build output.
+/bin/*
+!/bin/Debug/
+/bin/Debug/*
+!/bin/Debug/导出配置.xlsx
+!/bin/Debug/生成C#模板.txt
+!/bin/Debug/生成配置.bat
+!/bin/Debug/数据表/
