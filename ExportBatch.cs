@@ -9,16 +9,36 @@ sealed class ExportBatch : IDisposable
 
     private readonly Dictionary<string, StagedFile> files = new(PathComparer);
 
-    public void Stage(string destination, string contents)
+    public void Stage(string destination, string contents, string sourceWorkbook) =>
+        File.WriteAllText(Reserve(destination, sourceWorkbook), contents);
+
+    public void StageModel(string destination, string contents, string sourceWorkbook)
+    {
+        // 不同关卡的同名工作簿可以共用完全相同的 C# 模型。
+        if (files.TryGetValue(destination, out var existing) &&
+            string.Equals(File.ReadAllText(existing.TemporaryPath), contents, StringComparison.Ordinal))
+            return;
+
+        Stage(destination, contents, sourceWorkbook);
+    }
+
+    public void Stage(string destination, ReadOnlySpan<byte> contents, string sourceWorkbook)
+    {
+        using var stream = File.Create(Reserve(destination, sourceWorkbook));
+        stream.Write(contents);
+    }
+
+    private string Reserve(string destination, string sourceWorkbook)
     {
         string directory = Path.GetDirectoryName(destination)!;
         Directory.CreateDirectory(directory);
         string prefix = Path.Combine(directory, $".excelparser-{Guid.NewGuid():N}");
-        var file = new StagedFile(destination, prefix + ".tmp", prefix + ".bak");
+        var file = new StagedFile(destination, prefix + ".tmp", prefix + ".bak", sourceWorkbook);
         if (!files.TryAdd(destination, file))
-            throw new InvalidDataException($"多个工作簿生成了同一个文件：{destination}");
+            throw new InvalidDataException(
+                $"两个工作簿将生成同一个文件 {destination}：{files[destination].SourceWorkbook} 与 {sourceWorkbook}。");
 
-        File.WriteAllText(file.TemporaryPath, contents);
+        return file.TemporaryPath;
     }
 
     public void Publish()
@@ -132,5 +152,5 @@ sealed class ExportBatch : IDisposable
         }
     }
 
-    private sealed record StagedFile(string Destination, string TemporaryPath, string BackupPath);
+    private sealed record StagedFile(string Destination, string TemporaryPath, string BackupPath, string SourceWorkbook);
 }

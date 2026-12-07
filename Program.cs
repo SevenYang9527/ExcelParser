@@ -21,21 +21,30 @@ static void Export()
     string configPath = Path.Combine(configDirectory, "导出配置.xlsx");
     string templatePath = Path.Combine(configDirectory, "生成C#模板.txt");
 
-    var (inputDirectory, jsonDirectory, modelDirectory) = ReadConfig(configPath, applicationDirectory);
+    var config = ExportConfiguration.Read(configPath, applicationDirectory);
+    string inputDirectory = config.InputDirectory;
     string template = File.ReadAllText(templatePath);
     if (!template.Contains("{#}") || !template.Contains("{##}"))
         throw new InvalidDataException($"{templatePath} 必须包含 {{#}} 和 {{##}} 占位符。");
 
+    var scanOptions = new EnumerationOptions
+    {
+        RecurseSubdirectories = true,
+        IgnoreInaccessible = false,
+        AttributesToSkip = FileAttributes.ReparsePoint // 避免跟随目录链接或循环扫描。
+    };
+
     using var batch = new ExportBatch();
+    var usedOutputs = new HashSet<OutputDirectories>();
     int count = 0;
-    foreach (string file in Directory.EnumerateFiles(inputDirectory).Where(IsWorkbook)
+    foreach (string file in Directory.EnumerateFiles(inputDirectory, "*", scanOptions).Where(IsWorkbook)
                  .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
     {
         string name = Path.GetFileNameWithoutExtension(file);
         var (rows, columns) = ReadWorkbook(file);
         if (rows.Count == 0)
         {
-            Console.WriteLine($"跳过空表：{Path.GetFileName(file)}");
+            Console.WriteLine($"跳过空表：{Path.GetRelativePath(inputDirectory, file)}");
             continue;
         }
 
@@ -44,41 +53,43 @@ static void Export()
             Formatting.Indented);
         string fields = string.Join(Environment.NewLine, columns.Select(
             column => $"    public {column.TypeName} {column.Name};"));
-        string modelName = name + "Config";
+        string modelName = GetModelName(name, Path.GetRelativePath(inputDirectory, file)) + "Config";
         string model = template.Replace("{#}", modelName).Replace("{##}", fields);
+        var binary = BinaryConfigWriter.Serialize(file, rows, columns);
 
-        batch.Stage(Path.Combine(jsonDirectory, name + ".json"), json);
-        batch.Stage(Path.Combine(modelDirectory, modelName + "Model.cs"), model);
+        var outputs = config.GetOutputDirectories(file);
+        batch.Stage(Path.Combine(outputs.Json, name + ".json"), json, file);
+        batch.Stage(Path.Combine(outputs.Binary, name + ".bytes"), binary.Span, file);
+        batch.StageModel(Path.Combine(outputs.Models, modelName + "Model.cs"), model, file);
+        usedOutputs.Add(outputs);
         count++;
     }
 
     batch.Publish();
     Console.WriteLine($"转换完成，共导出 {count} 张表。");
+    foreach (string directory in usedOutputs.Select(outputs => outputs.Json).Distinct().Order())
+        Console.WriteLine($"JSON 输出目录：{directory}");
+    foreach (string directory in usedOutputs.Select(outputs => outputs.Binary).Distinct().Order())
+        Console.WriteLine($"二进制输出目录：{directory}");
+    foreach (string directory in usedOutputs.Select(outputs => outputs.Models).Distinct().Order())
+        Console.WriteLine($"C# 输出目录：{directory}");
 }
 
-static (string InputDirectory, string JsonDirectory, string ModelDirectory) ReadConfig(
-    string configPath, string applicationDirectory)
+static string GetModelName(string workbookName, string relativePath)
 {
-    if (!File.Exists(configPath))
-        throw new FileNotFoundException($"找不到导出配置：{configPath}", configPath);
+    string levelRoot = "LevelConfig" + Path.DirectorySeparatorChar;
+    if (!relativePath.StartsWith(levelRoot, StringComparison.OrdinalIgnoreCase) ||
+        relativePath.IndexOf(Path.DirectorySeparatorChar, levelRoot.Length) < 0)
+        return workbookName;
 
-    using var package = new ExcelPackage(new FileInfo(configPath));
-    if (package.Workbook.Worksheets.Count == 0)
-        throw new InvalidDataException($"{configPath} 缺少配置工作表。");
+    int suffix = workbookName.LastIndexOf('_');
+    if (suffix < 0 || suffix == workbookName.Length - 1)
+        return workbookName;
 
-    var sheet = package.Workbook.Worksheets[0];
-
-    string ReadDirectory(int row)
-    {
-        string path = sheet.Cells[row, 2].Text;
-        if (string.IsNullOrWhiteSpace(path))
-            throw new InvalidDataException($"{configPath} 的 B{row} 缺少目录路径。");
-
-        // 兼容已有配置：相对路径以 DLL 路径为基准，因此 ..\\.. 指向配置所在目录。
-        return Path.GetFullPath(Path.Combine(applicationDirectory, "ExcelParser.dll", path));
-    }
-
-    return (ReadDirectory(1), ReadDirectory(2), ReadDirectory(3));
+    string baseName = workbookName[..suffix];
+    return baseName is "LevelEvent" or "LevelScene" && workbookName.AsSpan(suffix + 1).IndexOfAnyExceptInRange('0', '9') < 0
+        ? baseName
+        : workbookName;
 }
 
 static bool IsWorkbook(string path)
@@ -153,7 +164,7 @@ static List<ExportColumn> ReadColumns(ExcelWorksheet sheet, string path)
 
         bool isArray = typeName.EndsWith("[]", StringComparison.Ordinal);
         string scalarName = isArray ? typeName[..^2] : typeName;
-        Type? scalarType = scalarName switch
+        Type scalarType = scalarName switch
         {
             "int" => typeof(int),
             "long" => typeof(long),
@@ -162,10 +173,8 @@ static List<ExportColumn> ReadColumns(ExcelWorksheet sheet, string path)
             "bool" => typeof(bool),
             "char" => typeof(char),
             "string" => typeof(string),
-            _ => null
+            _ => throw new InvalidDataException($"{path} 的 {typeCell.Address} 使用了不支持的字段类型 {typeName}。")
         };
-        if (scalarType is null)
-            Console.Error.WriteLine($"警告：{path} 的 {typeCell.Address} 使用自定义类型 {typeName}，按文本导出。");
 
         columns.Add(new ExportColumn(index, name, typeName, scalarType, isArray));
     }
@@ -175,13 +184,14 @@ static List<ExportColumn> ReadColumns(ExcelWorksheet sheet, string path)
 
 static object? ReadValue(ExcelRangeBase cell, ExportColumn column)
 {
-    Type scalarType = column.ScalarType ?? typeof(string);
+    Type scalarType = column.ScalarType;
     if (column.IsArray)
     {
-        if (cell.Value is null)
-            return Array.Empty<object>();
-
-        return cell.Text.Split('^').Select(value => Convert.ChangeType(value, scalarType)).ToArray();
+        string[] values = cell.Value is null ? [] : cell.Text.Split('^');
+        Array array = Array.CreateInstance(scalarType, values.Length);
+        for (int index = 0; index < values.Length; index++)
+            array.SetValue(Convert.ChangeType(values[index], scalarType), index);
+        return array;
     }
 
     if (cell.Value is not null)
@@ -189,7 +199,10 @@ static object? ReadValue(ExcelRangeBase cell, ExportColumn column)
     if (column.ScalarType == typeof(string))
         return string.Empty;
 
-    return column.ScalarType is null ? null : Activator.CreateInstance(column.ScalarType);
+    return Activator.CreateInstance(scalarType);
 }
 
-sealed record ExportColumn(int Index, string Name, string TypeName, Type? ScalarType, bool IsArray);
+sealed record ExportColumn(int Index, string Name, string TypeName, Type ScalarType, bool IsArray)
+{
+    public Type ValueType { get; } = IsArray ? ScalarType.MakeArrayType() : ScalarType;
+}

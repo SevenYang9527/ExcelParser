@@ -12,3 +12,9 @@ obj/
 !/bin/Debug/生成C#模板.txt
 !/bin/Debug/生成配置.bat
 !/bin/Debug/数据表/
+# Keep the sample workbooks and ignore other local export inputs.
+/bin/Debug/数据表/*
+!/bin/Debug/数据表/ClubActiveTask.xlsx
+!/bin/Debug/数据表/CommonConfig.xlsx
+!/bin/Debug/数据表/Globle.xlsx
+!/bin/Debug/数据表/PropConfig.xlsx
