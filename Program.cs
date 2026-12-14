@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 using OfficeOpenXml;
 
 ExcelPackage.LicenseContext = LicenseContext.NonCommercial;
@@ -41,6 +41,7 @@ static void Export()
                  .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
     {
         string name = Path.GetFileNameWithoutExtension(file);
+        string modelName = GetModelName(name, file) + "Config";
         var (rows, columns) = ReadWorkbook(file);
         if (rows.Count == 0)
         {
@@ -53,7 +54,6 @@ static void Export()
             Formatting.Indented);
         string fields = string.Join(Environment.NewLine, columns.Select(
             column => $"    public {column.TypeName} {column.Name};"));
-        string modelName = GetModelName(name, Path.GetRelativePath(inputDirectory, file)) + "Config";
         string model = template.Replace("{#}", modelName).Replace("{##}", fields);
         var binary = BinaryConfigWriter.Serialize(file, rows, columns);
 
@@ -75,21 +75,27 @@ static void Export()
         Console.WriteLine($"C# 输出目录：{directory}");
 }
 
-static string GetModelName(string workbookName, string relativePath)
+static string GetModelName(string workbookName, string workbookPath)
 {
-    string levelRoot = "LevelConfig" + Path.DirectorySeparatorChar;
-    if (!relativePath.StartsWith(levelRoot, StringComparison.OrdinalIgnoreCase) ||
-        relativePath.IndexOf(Path.DirectorySeparatorChar, levelRoot.Length) < 0)
-        return workbookName;
+    // 只对 LevelConfig/Level_N 下的表去掉模型后缀，普通表名保持原样。
+    for (var folder = Directory.GetParent(workbookPath); folder?.Parent != null; folder = folder.Parent)
+    {
+        if (!folder.Parent.Name.Equals("LevelConfig", StringComparison.OrdinalIgnoreCase) ||
+            !folder.Name.StartsWith("Level_", StringComparison.OrdinalIgnoreCase))
+            continue;
 
-    int suffix = workbookName.LastIndexOf('_');
-    if (suffix < 0 || suffix == workbookName.Length - 1)
-        return workbookName;
+        string number = folder.Name["Level_".Length..];
+        if (number.Length == 0 || number.AsSpan().IndexOfAnyExceptInRange('0', '9') >= 0)
+            throw new InvalidDataException($"关卡目录 {folder.FullName} 应命名为 Level_编号。");
 
-    string baseName = workbookName[..suffix];
-    return baseName is "LevelEvent" or "LevelScene" && workbookName.AsSpan(suffix + 1).IndexOfAnyExceptInRange('0', '9') < 0
-        ? baseName
-        : workbookName;
+        string suffix = "_" + number;
+        if (workbookName.Length <= suffix.Length || !workbookName.EndsWith(suffix, StringComparison.Ordinal))
+            throw new InvalidDataException($"关卡表 {workbookPath} 的文件名必须以 {suffix} 结尾，与目录 {folder.Name} 一致。");
+
+        return workbookName[..^suffix.Length];
+    }
+
+    return workbookName;
 }
 
 static bool IsWorkbook(string path)

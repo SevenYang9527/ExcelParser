@@ -1,6 +1,6 @@
 # ExcelParser 使用说明
 
-ExcelParser 将 Excel 数据表批量导出为 JSON、MemoryPack 二进制和 C# 配置模型。每个包含数据的工作簿会生成一个 `.json`、一个 `.bytes` 和一个 `.cs` 文件。
+ExcelParser 将 Excel 数据表批量导出为 JSON、MemoryPack 二进制和 C# 配置模型。每个包含数据的工作簿会生成一个 `.json` 和一个 `.bytes` 文件。同类关卡表共用一个 C# 模型文件。
 
 ## 下载和运行
 
@@ -103,7 +103,19 @@ ExcelParser 将 Excel 数据表批量导出为 JSON、MemoryPack 二进制和 C#
 
 #### 关卡表命名和 Unity 加载
 
-在 `LevelConfig` 的关卡子目录下，将事件表和场景表命名为 `LevelEvent_关卡编号.xlsx` 和 `LevelScene_关卡编号.xlsx`。例如，在 `Level_2` 中使用 `LevelEvent_2.xlsx`。导出时，JSON、JSON 根键和 `.bytes` 保留原表名，C# 分别生成共用的 `LevelEventConfigModel.cs` 和 `LevelSceneConfigModel.cs`。共用模型的表须保持导出字段的名称、类型、顺序一致。
+在 `数据表/LevelConfig/Level_N/` 下，所有工作簿的文件名都要以当前目录的 `_N` 结尾，子目录内也适用。漏写编号或与目录不符时，导表会报告源文件名并停止发布。关卡目录外的普通表沿用原名。
+
+| 第 2 关工作簿 | JSON 文件、JSON 根键与二进制的基础名 | 各关共用的 C# 模型 |
+| --- | --- | --- |
+| `LevelNode_2.xlsx` | `LevelNode_2` | `LevelNodeConfigModel.cs` |
+| `LevelOperation_2.xlsx` | `LevelOperation_2` | `LevelOperationConfigModel.cs` |
+| `LevelGoal_2.xlsx` | `LevelGoal_2` | `LevelGoalConfigModel.cs` |
+| `LevelEvent_2.xlsx` | `LevelEvent_2` | `LevelEventConfigModel.cs` |
+| `LevelEventDialog_2.xlsx` | `LevelEventDialog_2` | `LevelEventDialogConfigModel.cs` |
+| `LevelEventChangePicture_2.xlsx` | `LevelEventChangePicture_2` | `LevelEventChangePictureConfigModel.cs` |
+| `LevelScene_2.xlsx` | `LevelScene_2` | `LevelSceneConfigModel.cs` |
+
+新增的表也采用同一规则。例如 `LevelEventStoryboard_12.xlsx` 生成 `LevelEventStoryboard_12.json` 和 `LevelEventStoryboard_12.bytes`，与其他关卡共享 `LevelEventStoryboardConfigModel.cs`。各关同类表的导出字段名称、类型、顺序必须一致，C# 输出路径应指向同一个目录。
 
 WhatsHidden 的 YooAsset 将关卡配置收集为 `LevelConfigs/Level_<编号>/Config/Byte/<表名>`。下面的调用分别加载第二关的事件和场景，解析结果按模型类型和资源地址缓存。
 
